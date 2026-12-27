@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -37,7 +37,33 @@ class LogProb(Metric):
 
     def is_simple_average(self, stats: MetricStats):
         """See Metric.is_simple_average."""
-        return stats.num_statistics() == 1
+        return (
+            stats.num_statistics() == 1 and not narrow(LogProbConfig, self.config).ppl
+        )
+
+    def calc_confidence_interval(
+        self,
+        stats: MetricStats,
+        confidence_alpha: float,
+        num_iterations: int = 1000,
+    ) -> tuple[float, float] | None:
+        """Report token-level perplexity intervals on the same scale as the score."""
+        config = narrow(LogProbConfig, self.config)
+        if not config.ppl or stats.num_statistics() != 1:
+            return super().calc_confidence_interval(
+                stats, confidence_alpha, num_iterations
+            )
+
+        # Keep the efficient t interval for large token samples. Perplexity
+        # decreases with mean log probability, so the endpoints swap places.
+        log_prob = LogProb(replace(config, ppl=False), seed=self.get_seed())
+        bounds = log_prob.calc_confidence_interval(
+            stats, confidence_alpha, num_iterations
+        )
+        if bounds is None:
+            return None
+        low, high = bounds
+        return float(np.exp(-high)), float(np.exp(-low))
 
     def calc_stats_from_data(self, true_data: list, pred_data: list) -> MetricStats:
         """See Metric.calc_stats_from_data.
@@ -61,7 +87,7 @@ class LogProb(Metric):
         config = narrow(LogProbConfig, self.config)
         val = (
             agg_stats[:, 0]
-            if agg_stats.size == 1
+            if agg_stats.shape[-1] == 1
             else agg_stats[:, 0] / agg_stats[:, 1]
         )
         if config.ppl:
